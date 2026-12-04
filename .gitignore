@@ -7,3 +7,5 @@ local.properties
 captures/
 .kotlin/
 *.zip
+*.jks
+*.keystore

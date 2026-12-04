@@ -24,7 +24,7 @@ La pantalla, de arriba abajo:
 
 ## Cómo usarla
 
-1. Instala el APK: [los-enamorados.apk](https://github.com/el-ermitanho/los-enamorados-android/releases/download/ultima/los-enamorados.apk) (se compila solo en GitHub) o con `C:\Git\compilar-todo.bat`.
+1. Instala el APK OTA: [los-enamorados.apk](https://github.com/el-ermitanho/el-ermitanho.github.io/releases/download/los-enamorados-ultima/los-enamorados.apk), o compílalo desde el PC con `C:\Git\compilar-todo.bat`.
 2. Ábrela y da el permiso de **Dispositivos cercanos**.
 3. Elige el reloj (o escribe `41:42:CE:02:D5:6C`). **No lo vincules en los ajustes de Bluetooth del celular**: si Android lo vincula, mezcla la dirección de datos con la de llamadas y después ninguna app logra reconectar (error 147). Si pasa, «Olvidar» el Smartwatch en Ajustes y elegirlo otra vez en la app. La app recuerda tu elección y se conecta sola al abrirla.
 4. Prueba **Vibrar**. Si el reloj vibra, el canal funciona. El clima se envía solo al conectar.
@@ -35,7 +35,7 @@ La pantalla, de arriba abajo:
 
 ## El protocolo
 
-Ingeniería inversa publicada por [jsphu/polosmart-pbs163-ble](https://github.com/jsphu/polosmart-pbs163-ble) (licencia MIT), a partir del APK de HryFine y de capturas Bluetooth. Detalle en `app/src/main/java/com/davidsant7e/enamorados/protocolo/Protocolo.kt`.
+Ingeniería inversa publicada por [jsphu/polosmart-pbs163-ble](https://github.com/jsphu/polosmart-pbs163-ble) (licencia MIT), a partir del APK de HryFine y de capturas Bluetooth. Detalle en `app/src/main/java/io/github/el_ermitanho/losenamorados/app/protocolo/Protocolo.kt`.
 
 - Canal: Nordic UART con el último byte cambiado — servicio `6E400001-B5A3-F393-E0A9-E50E24DCCA9F`, RX `…0002…` (escribir), TX `…0003…` (avisos).
 - Trama del celular: `DF | largo (2) | suma | categoría | 01 | subcomando | largo datos (2) | datos`, con `largo = datos + 5` y la suma de todos los demás bytes en la posición 3.
@@ -58,5 +58,7 @@ Prueban el armado de tramas (con valores calculados aparte), la hora empaquetada
 ## Proyecto
 
 - Kotlin, Jetpack Compose, minSdk 26, compileSdk 37. Sin librerías de Bluetooth externas.
-- Paquete `com.davidsant7e.enamorados`. Firma de prueba compartida (`firma/`), igual que las demás apps.
+- Paquete `io.github.el_ermitanho.losenamorados.app`. Firma de prueba compartida (`firma/`), igual que las demás apps.
 - Parte del mazo de los Arcanos: [el-ermitanho](https://github.com/el-ermitanho).
+
+Detalles de firma y publicación OTA: [docs/ota.md](docs/ota.md).

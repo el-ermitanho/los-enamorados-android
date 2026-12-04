@@ -1,14 +1,26 @@
-# Compila la app en GitHub (sin necesidad del PC) y publica el APK para instalarlo desde el celular:
-# https://github.com/el-ermitanho/los-enamorados-android/releases/tag/ultima
 name: APK
 
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  APP_ID: io.github.el_ermitanho.losenamorados.app
+  APP_NOMBRE: "Los Enamorados"
+  ASSET_NAME: los-enamorados.apk
+  PAGES_REPO: el-ermitanho/el-ermitanho.github.io
+  OTA_RELEASE_TAG: los-enamorados-ultima
+  OTA_APK_URL: https://github.com/el-ermitanho/el-ermitanho.github.io/releases/download/los-enamorados-ultima/los-enamorados.apk
 
 jobs:
   compilar:
@@ -16,35 +28,133 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      # El Android SDK ya viene instalado en las máquinas de GitHub (ANDROID_HOME); Gradle baja lo que falte.
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Pruebas y APK
+      - name: versionCode = número de commits
+        id: version
+        run: echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Pruebas y APK de prueba
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug
+          ./gradlew --no-daemon testDebugUnitTest assembleDebug -PversionCodeCi=${{ steps.version.outputs.code }}
 
-      - name: Nombre del APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk los-enamorados.apk
+      - name: Verificar APK de prueba (PR)
+        if: github.event_name == 'pull_request'
+        run: bash herramientas/verificar-apk.sh app/build/outputs/apk/debug/app-debug.apk "$APP_ID" "${{ steps.version.outputs.code }}" --permitir-debug
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: los-enamorados-apk
-          path: los-enamorados.apk
+      - name: Preparar llave de publicación
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          for nombre in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [ -z "${!nombre}" ]; then
+              echo "::error::Falta el secreto $nombre en Settings → Secrets and variables → Actions."
+              exit 1
+            fi
+          done
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/los-enamorados-release.jks"
+          chmod 600 "$RUNNER_TEMP/los-enamorados-release.jks"
+          echo "RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/los-enamorados-release.jks" >> "$GITHUB_ENV"
 
-      - name: Publicar en «ultima»
+      - name: APK firmado de release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: ./gradlew --no-daemon assembleRelease -PversionCodeCi=${{ steps.version.outputs.code }}
+
+      - name: Verificar firma, paquete y versión
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        id: apk
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          bash herramientas/verificar-apk.sh "$apk" "$APP_ID" "${{ steps.version.outputs.code }}"
+          cp "$apk" "$ASSET_NAME"
+
+      - name: Borrar llave temporal
+        if: always()
+        run: rm -f "$RUNNER_TEMP/los-enamorados-release.jks"
+
+      - name: Publicar release del repositorio de la app
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ultima
           name: Los Enamorados (última compilación)
           prerelease: true
-          files: los-enamorados.apk
+          overwrite_files: true
+          files: ${{ env.ASSET_NAME }}
           body: |
-            APK de prueba compilado automáticamente desde `main` (${{ github.sha }}).
-            En el celular: descarga **los-enamorados.apk** → ábrelo → permite «Instalar apps desconocidas» para el navegador → Instalar.
+            ${{ env.APP_NOMBRE }} ${{ steps.apk.outputs.name }} (versionCode ${{ steps.apk.outputs.code }}), desde `main` (${{ github.sha }}).
+            SHA-256: `${{ steps.apk.outputs.sha256 }}`
+
+      - name: Publicar APK OTA público
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.PAGES_PUSH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Falta el secreto PAGES_PUSH_TOKEN."
+            exit 1
+          fi
+          if ! gh release view "$OTA_RELEASE_TAG" --repo "$PAGES_REPO" >/dev/null 2>&1; then
+            gh release create "$OTA_RELEASE_TAG" \
+              --repo "$PAGES_REPO" \
+              --title "$APP_NOMBRE (OTA)" \
+              --notes "APK firmado de $APP_NOMBRE para actualización desde El Mazo." \
+              --prerelease \
+              --target main
+          fi
+          gh release upload "$OTA_RELEASE_TAG" "$ASSET_NAME" --repo "$PAGES_REPO" --clobber
+
+      - name: Actualizar versions.json
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          PAGES_PUSH_TOKEN: ${{ secrets.PAGES_PUSH_TOKEN }}
+        run: |
+          if [ -z "$PAGES_PUSH_TOKEN" ]; then
+            echo "::error::Falta el secreto PAGES_PUSH_TOKEN."
+            exit 1
+          fi
+          set -euo pipefail
+          fecha=$(git log -1 --format=%cI)
+          notas=$(git log -1 --format=%s | cut -c1-200)
+          git clone --depth 1 "https://x-access-token:${PAGES_PUSH_TOKEN}@github.com/${PAGES_REPO}.git" pages
+          cd pages
+          rama=$(git rev-parse --abbrev-ref HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for intento in 1 2 3; do
+            bash ../herramientas/upsert-versions.sh versions.json "$APP_ID" "$APP_NOMBRE" \
+              "${{ steps.apk.outputs.code }}" "${{ steps.apk.outputs.name }}" "$OTA_APK_URL" \
+              "${{ steps.apk.outputs.sha256 }}" "${{ steps.apk.outputs.minsdk }}" "$fecha" "$notas"
+            git add versions.json
+            git diff --cached --quiet && { echo "Sin cambios."; exit 0; }
+            git commit -q -m "versions.json: $APP_ID ${{ steps.apk.outputs.name }} (${{ steps.apk.outputs.code }})"
+            if git push -q origin "HEAD:$rama"; then exit 0; fi
+            git reset -q --hard HEAD~1
+            git pull -q --rebase origin "$rama"
+            sleep $((intento * 5))
+          done
+          echo "::error::No se pudo actualizar versions.json."
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: los-enamorados-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
