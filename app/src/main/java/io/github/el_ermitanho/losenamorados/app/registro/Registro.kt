@@ -36,6 +36,17 @@ object Registro {
     private val formatoDia = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
     private val secretas = Regex("clave|key|token|pass|contrase|secret|pat\\b|authorization", RegexOption.IGNORE_CASE)
 
+    /**
+     * Valores que parecen secretos aunque la clave no lo diga (auditoría del 3 dic 2026): PAT de Azure
+     * (52 caracteres base32 o 84 alfanuméricos), encabezados Basic/Bearer y llaves de Google (AIza…).
+     */
+    private val valoresSecretos = Regex(
+        "\\b[a-z2-7]{52}\\b|\\b[A-Za-z0-9]{84}\\b|(?i:\\b(?:basic|bearer)\\s+)[A-Za-z0-9+/=._~-]{16,}|\\bAIza[0-9A-Za-z_-]{20,}",
+    )
+
+    /** Reemplaza por *** lo que parezca un token dentro de un texto. Público para probarlo. */
+    fun ocultarSecretos(s: String): String = valoresSecretos.replace(s, "***")
+
     @Volatile private var carpeta: File? = null
     @Volatile var nombreApp: String = "app"
         private set
@@ -90,8 +101,8 @@ object Registro {
                 secretas.containsMatchIn(k) -> "***"
                 v is Double -> numero(v)
                 v is Float -> numero(v.toDouble())
-                v is Collection<*> -> v.joinToString(" ")
-                else -> v.toString()
+                v is Collection<*> -> ocultarSecretos(v.joinToString(" "))
+                else -> ocultarSecretos(v.toString())
             }
             if (texto.isEmpty()) continue
             val corto = if (texto.length > MAX_VALOR) texto.take(MAX_VALOR) + "…(${texto.length})" else texto
@@ -128,7 +139,7 @@ object Registro {
             if (log.isNotBlank()) append("    --- logcat de la app antes del cierre ---\n").append(log.lines().joinToString("\n") { "    $it" }).append('\n')
         }
         // Síncrono: el proceso está por morir.
-        runCatching { archivoDe(ahora)?.appendText(texto) }
+        runCatching { archivoDe(ahora)?.appendText(ocultarSecretos(texto)) }
     }
 
     private fun escribir(linea: String) {
@@ -154,7 +165,7 @@ object Registro {
         val cabecera = "Registro de $nombreApp\n" +
             "Celular: ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n" +
             "Archivos: ${carpeta?.absolutePath ?: "(sin carpeta)"}\n\n"
-        val log = logcat(200)
+        val log = ocultarSecretos(logcat(200))
         val pie = if (log.isBlank()) "" else "\n--- logcat de la app (últimas líneas) ---\n" + log.takeLast(12_000)
         val espacio = (maxCaracteres - cabecera.length - pie.length).coerceAtLeast(5_000)
         val lineas = ArrayList<String>()
