@@ -19,8 +19,8 @@ import java.util.concurrent.Executors
  *   2026-11-15 14:41:03.002 | GEMINI | error | tipo=IOException | mensaje=Se acabó el cupo | donde=Gemini.kt:88
  *   2026-11-15 14:41:09.871 | CIERRE | inesperado | tipo=IllegalStateException | mensaje=…   (y debajo la pila)
  *
- * Dónde queda: /sdcard/Android/data/<paquete>/files/registros/registro-AAAA-MM-DD.txt
- * Desde el PC:  adb pull /sdcard/Android/data/<paquete>/files/registros
+ * Dónde queda: almacenamiento privado de la app (files/registros/registro-AAAA-MM-DD.txt), no el externo:
+ * así ninguna otra app lo lee en Android 8-10 (pendiente de seguridad del 6 dic 2026).
  * Desde el celular: mantener presionado el ícono de la app → «Enviar registro».
  *
  * Nunca guarda claves, contraseñas ni tokens (se reemplazan por ***) y corta los textos largos.
@@ -38,10 +38,11 @@ object Registro {
 
     /**
      * Valores que parecen secretos aunque la clave no lo diga (auditoría del 3 dic 2026): PAT de Azure
-     * (52 caracteres base32 o 84 alfanuméricos), encabezados Basic/Bearer y llaves de Google (AIza…).
+     * (52 caracteres base32 o 84 alfanuméricos), encabezados Basic/Bearer, llaves de Google (AIza…), tokens de GitHub (ghp_…, github_pat_…)
+     * y claves de Anthropic/OpenAI (sk-…).
      */
     private val valoresSecretos = Regex(
-        "\\b[a-z2-7]{52}\\b|\\b[A-Za-z0-9]{84}\\b|(?i:\\b(?:basic|bearer)\\s+)[A-Za-z0-9+/=._~-]{16,}|\\bAIza[0-9A-Za-z_-]{20,}",
+        "\\b[a-z2-7]{52}\\b|\\b[A-Za-z0-9]{84}\\b|(?i:\\b(?:basic|bearer)\\s+)[A-Za-z0-9+/=._~-]{16,}|\\bAIza[0-9A-Za-z_-]{20,}|\\bgh[pousr]_[0-9A-Za-z]{30,}|\\bgithub_pat_[0-9A-Za-z_]{40,}|\\bsk-(?:ant-|proj-)?[0-9A-Za-z_-]{20,}",
     )
 
     /** Reemplaza por *** lo que parezca un token dentro de un texto. Público para probarlo. */
@@ -57,8 +58,12 @@ object Registro {
         if (carpeta != null) return
         val c = context.applicationContext ?: context
         nombreApp = nombre
-        carpeta = (runCatching { c.getExternalFilesDir("registros") }.getOrNull() ?: File(c.filesDir, "registros")).apply { mkdirs() }
-        hilo.execute { limpiarViejos() }
+        carpeta = File(c.filesDir, "registros").apply { mkdirs() }
+        hilo.execute {
+            // Antes iba al almacenamiento externo (legible por otras apps en Android 8-10): se borra lo que quedó.
+            runCatching { c.getExternalFilesDir(null)?.let { File(it, "registros") }?.takeIf { it.exists() }?.deleteRecursively() }
+            limpiarViejos()
+        }
 
         val anterior = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { hiloFallo, e ->
