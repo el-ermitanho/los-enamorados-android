@@ -5,11 +5,13 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -98,6 +100,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        reloj.guardarYa() // las escrituras a preferencias se agrupan: que no se pierda lo pendiente al salir
+        super.onStop()
+    }
+
     override fun onStart() {
         super.onStart()
         clima.actualizarSiHaceFalta()
@@ -140,7 +147,12 @@ class MainActivity : ComponentActivity() {
         val texto = reloj.consola.value.joinToString("\n") { l ->
             "${formato.format(Date(l.momento))} ${l.direccion} ${l.texto}" + if (l.hex.isNotEmpty()) "  [${l.hex}]" else ""
         }
-        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Consola de Los Enamorados", texto))
+        val clip = ClipData.newPlainText("Consola de Los Enamorados", texto)
+        // H10: la consola lleva la dirección del reloj y datos de salud; en Android 13+ el portapapeles los oculta en su vista previa.
+        if (Build.VERSION.SDK_INT >= 33) {
+            clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        }
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
         aviso("Consola copiada (${reloj.consola.value.size} líneas).")
     }
 
