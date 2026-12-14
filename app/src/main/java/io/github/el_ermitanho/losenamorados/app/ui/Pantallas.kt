@@ -128,6 +128,7 @@ fun Enamorados(
     val buscando by buscador.buscando.collectAsState()
     val vistaClima by clima.vista.collectAsState()
     val listo = estado is Estado.Listo
+    PantallaSegura(activa = estado !is Estado.SinReloj || lecturas.isNotEmpty() || actividad != null)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         LazyColumn(
@@ -143,7 +144,7 @@ fun Enamorados(
             } else {
                 item { TarjetaReloj(reloj, ajustes, estado, bateria, info, acciones) }
                 item { TarjetaClima(vistaClima, clima, listo, acciones.usarUbicacion) }
-                item { PanelSalud(reloj, ajustes, listo, actividad, midiendo, lecturas) }
+                item { PanelSalud(reloj, ajustes, listo, actividad, midiendo, lecturas.sortedByDescending { it.orden }) }
                 item { UsarElReloj(reloj, listo, musica) }
                 item { CabeceraAvanzadas(ajustes.avanzadas) { ajustes.cambiarAvanzadas(!ajustes.avanzadas) } }
                 if (ajustes.avanzadas) {
@@ -254,15 +255,15 @@ private fun ConfirmarBorrado(titulo: String, texto: String, boton: String, confi
 }
 
 /**
- * Mientras se ve la tarjeta de salud, la ventana lleva FLAG_SECURE (H10): sin capturas de pantalla ni vista previa
- * en «recientes» con el pulso y la presión. Se quita al salir de la tarjeta.
+ * Mientras haya un reloj elegido o datos de salud guardados, la ventana de la actividad lleva FLAG_SECURE (H10): sin
+ * capturas de pantalla ni vista previa en «recientes» con el pulso y la presión, sin importar cuánto se haya desplazado la lista.
  */
 @Composable
-private fun PantallaSegura() {
+private fun PantallaSegura(activa: Boolean) {
     val contexto = LocalContext.current
-    DisposableEffect(contexto) {
+    DisposableEffect(contexto, activa) {
         val ventana = (contexto as? android.app.Activity)?.window
-        ventana?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        if (activa) ventana?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         onDispose { ventana?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
     }
 }
@@ -390,7 +391,6 @@ private fun PanelSalud(
     val pulso = lecturas.firstOrNull { it.tipo == Salud.Medicion.PULSO }
     val zonas = ajustes.edad?.let { Explicar.zonas(it, ajustes.reposo) }
 
-    PantallaSegura()
     Tarjeta("Salud") {
         // Resumen en una línea
         Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer) {

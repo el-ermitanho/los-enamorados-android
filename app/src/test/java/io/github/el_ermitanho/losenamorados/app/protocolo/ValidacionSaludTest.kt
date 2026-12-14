@@ -35,8 +35,8 @@ class ValidacionSaludTest {
     }
 
     @Test fun `rangos de pulso`() {
-        assertFalse(Salud.lecturaValida(pulso(24), ahora))
-        assertTrue(Salud.lecturaValida(pulso(25), ahora))
+        assertFalse(Salud.lecturaValida(pulso(19), ahora))
+        assertTrue(Salud.lecturaValida(pulso(20), ahora))
         assertTrue(Salud.lecturaValida(pulso(250), ahora))
         assertFalse(Salud.lecturaValida(pulso(251), ahora))
     }
@@ -44,7 +44,8 @@ class ValidacionSaludTest {
     @Test fun `rangos de presion y alta mayor que baja`() {
         assertTrue(Salud.lecturaValida(presion(112, 73), ahora))
         assertFalse(Salud.lecturaValida(presion(300, 80), ahora)) // alta fuera de rango
-        assertFalse(Salud.lecturaValida(presion(120, 200), ahora)) // baja fuera de rango
+        assertTrue(Salud.lecturaValida(presion(200, 180), ahora)) // la crisis real (baja 161-180) se acepta
+        assertFalse(Salud.lecturaValida(presion(250, 181), ahora)) // baja fuera de rango
         assertFalse(Salud.lecturaValida(presion(70, 90), ahora)) // baja mayor que alta
         assertFalse(Salud.lecturaValida(presion(80, 80), ahora))
         assertFalse(Salud.lecturaValida(Lectura(Medicion.PRESION, 2026, 12, 14, 40_000, 120, null), ahora))
@@ -57,8 +58,8 @@ class ValidacionSaludTest {
     }
 
     @Test fun `fechas futuras viejas e inexistentes se rechazan`() {
-        assertTrue(Salud.lecturaValida(pulso(70, seg = 12 * 3600 + 5 * 60), ahora)) // 5 min adelantada: se tolera
-        assertFalse(Salud.lecturaValida(pulso(70, seg = 12 * 3600 + 11 * 60), ahora)) // 11 min
+        assertTrue(Salud.lecturaValida(pulso(70, seg = 12 * 3600 + 60), ahora)) // 1 min adelantada: se tolera
+        assertFalse(Salud.lecturaValida(pulso(70, seg = 12 * 3600 + 3 * 60), ahora)) // 3 min
         assertFalse(Salud.lecturaValida(pulso(70, dia = 15), ahora)) // mañana
         assertFalse(Salud.lecturaValida(pulso(70, anio = 2063), ahora))
         assertTrue(Salud.lecturaValida(pulso(70, dia = 1, mes = 12), ahora))
@@ -77,19 +78,47 @@ class ValidacionSaludTest {
         assertEquals(5, Salud.combinar(Salud.combinar(emptyList(), futuras, ahora), reales, ahora).size)
     }
 
+    @Test fun `40 falsas dentro de la tolerancia no desplazan a 5 reales`() {
+        // Falsas de «un poco en el futuro» (+1 min, dentro de la tolerancia), en rango y con la fecha de hoy.
+        val reales = (0 until 5).map { pulso(60 + it, seg = 8 * 3600 + it * 60) }
+        val falsas = (0 until 40).map { pulso(90, seg = 12 * 3600 + 1 + it) }
+        val r = Salud.combinar(reales, falsas, ahora)
+        assertTrue(reales.all { it in r })
+        assertTrue(r.count { it !in reales } <= Salud.MAX_FUTURAS_POR_TIPO)
+        // lo mismo si las reales llegan después de las falsas
+        val r2 = Salud.combinar(Salud.combinar(emptyList(), falsas, ahora), reales, ahora)
+        assertTrue(reales.all { it in r2 })
+    }
+
+    @Test fun `una falsa con la misma marca de tiempo no bloquea a la real que llega despues`() {
+        val falsa = pulso(200, seg = 9 * 3600)
+        val real = pulso(72, seg = 9 * 3600)
+        val r = Salud.combinar(listOf(falsa), listOf(real), ahora)
+        assertEquals(listOf(72), r.map { it.valor })
+    }
+
+    @Test fun `analizar cuenta las lecturas descartadas`() {
+        val a = Salud.analizar(0x05, 0x04, eventoPulso(2_000_000_000L), ahora)
+        assertEquals(0, a.validas.size)
+        assertEquals(1, a.descartadas)
+        val b = Salud.analizar(0x05, 0x04, eventoPulso(83), ahora)
+        assertEquals(1, b.validas.size)
+        assertEquals(0, b.descartadas)
+    }
+
     @Test fun `datos malos ya guardados se limpian al combinar`() {
         val guardadas = listOf(pulso(2_000_000_000), pulso(70), presion(999, 1))
         assertEquals(listOf(70), Salud.combinar(guardadas, emptyList(), ahora).map { it.valor })
     }
 
-    @Test fun `combinar quita repetidas ordena y limita por tipo`() {
+    @Test fun `combinar quita repetidas y limita por tipo en orden de llegada`() {
         val muchas = (0 until 60).map { pulso(60 + it % 50, seg = it * 600) }
         val unaPresion = presion(120, 80, seg = 100)
         val r = Salud.combinar(listOf(unaPresion), muchas + muchas, ahora, maximo = 40)
         assertEquals(40, r.count { it.tipo == Medicion.PULSO })
         assertEquals(1, r.count { it.tipo == Medicion.PRESION }) // la presión no la desplazan los pulsos
-        assertEquals(r.sortedByDescending { it.orden }, r)
-        assertEquals(59 * 600, r.first().segundos) // la más nueva primero
+        assertEquals(r.distinctBy { it.clave }.size, r.size)
+        assertEquals(muchas.take(40), r.filter { it.tipo == Medicion.PULSO }) // se quedan las primeras en llegar
     }
 
     @Test fun `un evento con cantidad mentirosa no se pasa de los datos`() {

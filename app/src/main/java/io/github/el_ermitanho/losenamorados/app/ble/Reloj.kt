@@ -112,7 +112,7 @@ class Reloj(contexto: Context) {
     private var rx: BluetoothGattCharacteristic? = null
     private var mtu = 23
     private val lector = Lector()
-    /** H9: más de [MAX_EVENTOS_POR_SEGUNDO] eventos por segundo se descartan antes de tocar consola, registro o preferencias. */
+    /** H9: más de [MAX_EVENTOS_POR_SEGUNDO] eventos por segundo no se anotan en la consola ni en el registro (los datos de salud sí se procesan). */
     private val limite = LimiteRitmo(MAX_EVENTOS_POR_SEGUNDO)
     private val candado = Mutex()
     @Volatile private var pendiente: CompletableDeferred<Pair<Int, ByteArray?>>? = null
@@ -470,21 +470,34 @@ class Reloj(contexto: Context) {
         editor.apply()
     }
 
-    private fun salud(e: Recibido.Evento) {
+    private var descartadasSalud = 0
+
+    private fun salud(e: Recibido.Evento, anotar: Boolean) {
         Salud.actividadDe(e.categoria, e.sub, e.datos)?.let { a ->
             val vista = ActividadVista(a, System.currentTimeMillis())
             _actividad.value = vista
             guardarPronto()
-            nota("Actividad: ${a.pasos} pasos, ${a.metros} m")
-            Registro.evento("SALUD", "actividad", "pasos" to a.pasos, "metros" to a.metros, "tercero" to a.calorias)
+            if (anotar) {
+                nota("Actividad: ${a.pasos} pasos, ${a.metros} m")
+                Registro.evento("SALUD", "actividad", "pasos" to a.pasos, "metros" to a.metros, "tercero" to a.calorias)
+            }
         }
         // Solo lecturas válidas (rango, fecha) y que no estén ya; las inválidas se descartan (H2).
-        val validas = Salud.lecturasDe(e.categoria, e.sub, e.datos)
-        val nuevas = validas.filter { l -> _lecturas.value.none { it.clave == l.clave } }
+        val analisis = Salud.analizar(e.categoria, e.sub, e.datos)
+        if (analisis.descartadas > 0) {
+            descartadasSalud += analisis.descartadas
+            nota("Descartadas ${analisis.descartadas} lecturas con valor o fecha imposibles (${descartadasSalud} en total desde que abriste la app)")
+        }
+        // Sin filtrar por clave: una lectura falsa que llegó antes con la misma marca de tiempo no bloquea a la real;
+        // `combinar` quita las repetidas y se queda con la última en llegar.
+        val validas = analisis.validas
+        val nuevas = validas.filter { l -> _lecturas.value.none { it == l } }
         if (nuevas.isNotEmpty()) {
+            val conflictos = nuevas.count { l -> _lecturas.value.any { it.clave == l.clave } }
             _lecturas.update { Salud.combinar(it, nuevas) }
             guardarPronto()
-            nuevas.forEach { l ->
+            if (conflictos > 0) nota("$conflictos lecturas con la misma hora y otro valor: se usa la última")
+            if (anotar) nuevas.forEach { l ->
                 nota("${l.tipo.etiqueta}: ${l.texto} (${l.hora})")
                 Registro.evento("SALUD", "lectura", "tipo" to l.tipo.name, "valor" to l.texto, "hora" to l.hora)
             }
@@ -496,7 +509,7 @@ class Reloj(contexto: Context) {
         val r = ResultadoMedicion(System.currentTimeMillis(), m.tipo.etiqueta, e.categoria, e.sub, Protocolo.hex(e.datos))
         _resultados.update { (listOf(r) + it).take(MAX_RESULTADOS) }
         guardarPronto()
-        Registro.evento("MEDICION", "dato", "tipo" to m.tipo.name, "evento" to "%02X/%02X".format(e.categoria, e.sub),
+        if (anotar) Registro.evento("MEDICION", "dato", "tipo" to m.tipo.name, "evento" to "%02X/%02X".format(e.categoria, e.sub),
             "hex" to r.hex, "decimal" to r.decimales)
     }
 
@@ -520,21 +533,25 @@ class Reloj(contexto: Context) {
     // ------------------------------------------------------------------ recibir
 
     private fun llego(c: BluetoothGattCharacteristic, valor: ByteArray) {
+        // Un aviso que ya estaba en cola cuando se olvidó el reloj (o se cerró el enlace) no debe volver a guardar datos.
+        if (gatt == null || direccionGuardada() == null) return
         if (c.uuid == Protocolo.NIVEL_BATERIA) {
             valor.firstOrNull()?.let { _bateria.value = it.toInt() and 0xFF }
             nota("Batería: ${_bateria.value} %")
             return
         }
         for (r in lector.agregar(valor)) {
-            if (!limite.permite()) { // H9: demasiados eventos por segundo
-                if (limite.primerDescarteDeLaVentana()) nota("Demasiados avisos del reloj por segundo: se descartan los que sobran")
-                continue
+            // H9: lo caro (consola, registro) tiene tope por segundo; los datos de salud no, porque una sincronización
+            // de historial real manda muchas tramas seguidas y ya tienen tope por evento y por tipo.
+            val anotar = limite.permite()
+            if (!anotar && limite.primerDescarteDeLaVentana()) nota("Demasiados avisos del reloj por segundo: no se anotan los que sobran")
+            if (anotar) {
+                agregar(LineaConsola(System.currentTimeMillis(), '←', r.describir(), Protocolo.hex(r.bytes)))
+                Registro.evento("RECIBIDO", r.javaClass.simpleName.lowercase(), "que" to r.describir(), "bytes" to Protocolo.hex(r.bytes).take(120))
+                if (r is Recibido.Evento && r.categoria == Protocolo.CAT_CONTROL && _musica.value) boton(r.sub)
             }
-            agregar(LineaConsola(System.currentTimeMillis(), '←', r.describir(), Protocolo.hex(r.bytes)))
-            Registro.evento("RECIBIDO", r.javaClass.simpleName.lowercase(), "que" to r.describir(), "bytes" to Protocolo.hex(r.bytes).take(120))
-            if (r is Recibido.Evento && r.categoria == Protocolo.CAT_CONTROL && _musica.value) boton(r.sub)
             // H2: un evento con la suma mala no se usa como dato de salud (llegó corrupto o es falso).
-            if (r is Recibido.Evento && r.sumaBien) salud(r)
+            if (r is Recibido.Evento && r.sumaBien) salud(r, anotar)
         }
     }
 
@@ -559,8 +576,8 @@ class Reloj(contexto: Context) {
     companion object {
         const val MAX_LINEAS = 400
         const val MAX_RESULTADOS = 40
-        /** Eventos del reloj que se procesan por segundo; el resto se descarta. */
-        const val MAX_EVENTOS_POR_SEGUNDO = 20
+        /** Eventos del reloj que se anotan por segundo en consola y registro; el resto no. */
+        const val MAX_EVENTOS_POR_SEGUNDO = 100
         /** Espera para agrupar las escrituras a preferencias. */
         const val RETRASO_GUARDADO_MS = 1_000L
         /** Fallos seguidos estando en espera antes de mostrar el error (cada uno espera 5 s). */
