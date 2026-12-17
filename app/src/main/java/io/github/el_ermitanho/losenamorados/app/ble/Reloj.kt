@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import io.github.el_ermitanho.losenamorados.app.protocolo.Comandos
 import io.github.el_ermitanho.losenamorados.app.protocolo.IconoApp
 import io.github.el_ermitanho.losenamorados.app.protocolo.Lector
+import io.github.el_ermitanho.losenamorados.app.protocolo.LimiteRitmo
 import io.github.el_ermitanho.losenamorados.app.protocolo.Protocolo
 import io.github.el_ermitanho.losenamorados.app.protocolo.Recibido
 import io.github.el_ermitanho.losenamorados.app.protocolo.Salud
@@ -111,6 +112,8 @@ class Reloj(contexto: Context) {
     private var rx: BluetoothGattCharacteristic? = null
     private var mtu = 23
     private val lector = Lector()
+    /** H9: más de [MAX_EVENTOS_POR_SEGUNDO] eventos por segundo no se anotan en la consola ni en el registro (los datos de salud sí se procesan). */
+    private val limite = LimiteRitmo(MAX_EVENTOS_POR_SEGUNDO)
     private val candado = Mutex()
     @Volatile private var pendiente: CompletableDeferred<Pair<Int, ByteArray?>>? = null
     private var vibrando: Job? = null
@@ -417,21 +420,84 @@ class Reloj(contexto: Context) {
         preferencias.edit().remove("resultados").apply()
     }
 
-    private fun salud(e: Recibido.Evento) {
+    /** Borra las lecturas de pulso y presión, los pasos y los datos sin descifrar (H10). Lo que dice el reloj no se toca. */
+    fun borrarDatosSalud() {
+        guardado?.cancel()
+        _lecturas.value = emptyList()
+        _actividad.value = null
+        _resultados.value = emptyList()
+        preferencias.edit().remove("lecturas").remove("actividad").remove("resultados").apply()
+        nota("Datos de salud borrados")
+        Registro.evento("SALUD", "borrados")
+    }
+
+    /**
+     * «Olvidar reloj / borrar datos» (H10): desconecta, borra la dirección del reloj, sus datos de salud y la
+     * consola, y deja la app como recién instalada (pide elegir reloj). No quita el emparejamiento de Android
+     * (eso se hace en Ajustes → Bluetooth).
+     */
+    fun olvidarReloj() {
+        vibrando?.cancel()
+        medicion?.cancel(); _midiendo.value = null
+        cerrarGatt()
+        borrarDatosSalud()
+        preferencias.edit().remove("direccion").remove("nombre").apply()
+        _bateria.value = null
+        _info.value = emptyMap()
+        _consola.value = emptyList()
+        _estado.value = Estado.SinReloj
+        Registro.evento("RELOJ", "olvidado")
+    }
+
+    // Las escrituras a preferencias se agrupan (H9): un evento marca «hay que guardar» y una sola escritura
+    // sale un segundo después con todo lo pendiente, en vez de una por evento.
+    private var guardado: Job? = null
+
+    private fun guardarPronto() {
+        if (guardado?.isActive == true) return
+        guardado = alcance.launch { delay(RETRASO_GUARDADO_MS); guardarYa() }
+    }
+
+    /** Guarda ahora lo pendiente (se llama al salir de la app para no perder el último segundo). */
+    fun guardarYa() {
+        guardado?.cancel()
+        val editor = preferencias.edit()
+        _actividad.value?.let { editor.putString("actividad", "${it.actividad.pasos}|${it.actividad.metros}|${it.actividad.calorias}|${it.momento}") }
+        if (_lecturas.value.isNotEmpty()) editor.putString("lecturas", _lecturas.value.joinToString("\n") {
+            listOf(it.tipo.name, it.anio, it.mes, it.dia, it.segundos, it.valor, it.valor2 ?: "").joinToString("|")
+        })
+        if (_resultados.value.isNotEmpty()) editor.putString("resultados", _resultados.value.joinToString("\n") { it.linea() })
+        editor.apply()
+    }
+
+    private var descartadasSalud = 0
+
+    private fun salud(e: Recibido.Evento, anotar: Boolean) {
         Salud.actividadDe(e.categoria, e.sub, e.datos)?.let { a ->
             val vista = ActividadVista(a, System.currentTimeMillis())
             _actividad.value = vista
-            preferencias.edit().putString("actividad", "${a.pasos}|${a.metros}|${a.calorias}|${vista.momento}").apply()
-            nota("Actividad: ${a.pasos} pasos, ${a.metros} m")
-            Registro.evento("SALUD", "actividad", "pasos" to a.pasos, "metros" to a.metros, "tercero" to a.calorias)
+            guardarPronto()
+            if (anotar) {
+                nota("Actividad: ${a.pasos} pasos, ${a.metros} m")
+                Registro.evento("SALUD", "actividad", "pasos" to a.pasos, "metros" to a.metros, "tercero" to a.calorias)
+            }
         }
-        val nuevas = Salud.lecturasDe(e.categoria, e.sub, e.datos).filter { l -> _lecturas.value.none { it.clave == l.clave } }
+        // Solo lecturas válidas (rango, fecha) y que no estén ya; las inválidas se descartan (H2).
+        val analisis = Salud.analizar(e.categoria, e.sub, e.datos)
+        if (analisis.descartadas > 0) {
+            descartadasSalud += analisis.descartadas
+            nota("Descartadas ${analisis.descartadas} lecturas con valor o fecha imposibles (${descartadasSalud} en total desde que abriste la app)")
+        }
+        // Sin filtrar por clave: una lectura falsa que llegó antes con la misma marca de tiempo no bloquea a la real;
+        // `combinar` quita las repetidas y se queda con la última en llegar.
+        val validas = analisis.validas
+        val nuevas = validas.filter { l -> _lecturas.value.none { it == l } }
         if (nuevas.isNotEmpty()) {
-            _lecturas.update { (nuevas + it).sortedByDescending { l -> l.anio * 100_000_000L + l.mes * 1_000_000L + l.dia * 100_000L + l.segundos }.take(MAX_RESULTADOS) }
-            preferencias.edit().putString("lecturas", _lecturas.value.joinToString("\n") {
-                listOf(it.tipo.name, it.anio, it.mes, it.dia, it.segundos, it.valor, it.valor2 ?: "").joinToString("|")
-            }).apply()
-            nuevas.forEach { l ->
+            val conflictos = nuevas.count { l -> _lecturas.value.any { it.clave == l.clave } }
+            _lecturas.update { Salud.combinar(it, nuevas) }
+            guardarPronto()
+            if (conflictos > 0) nota("$conflictos lecturas con la misma hora y otro valor: se usa la última")
+            if (anotar) nuevas.forEach { l ->
                 nota("${l.tipo.etiqueta}: ${l.texto} (${l.hora})")
                 Registro.evento("SALUD", "lectura", "tipo" to l.tipo.name, "valor" to l.texto, "hora" to l.hora)
             }
@@ -442,8 +508,8 @@ class Reloj(contexto: Context) {
         if (Salud.esRuido(e.categoria, e.sub)) return
         val r = ResultadoMedicion(System.currentTimeMillis(), m.tipo.etiqueta, e.categoria, e.sub, Protocolo.hex(e.datos))
         _resultados.update { (listOf(r) + it).take(MAX_RESULTADOS) }
-        preferencias.edit().putString("resultados", _resultados.value.joinToString("\n") { it.linea() }).apply()
-        Registro.evento("MEDICION", "dato", "tipo" to m.tipo.name, "evento" to "%02X/%02X".format(e.categoria, e.sub),
+        guardarPronto()
+        if (anotar) Registro.evento("MEDICION", "dato", "tipo" to m.tipo.name, "evento" to "%02X/%02X".format(e.categoria, e.sub),
             "hex" to r.hex, "decimal" to r.decimales)
     }
 
@@ -452,13 +518,14 @@ class Reloj(contexto: Context) {
             runCatching { ActividadVista(Salud.Actividad(p[0].toLong(), p[1].toLong(), p[2].toLong()), p[3].toLong()) }.getOrNull()
         }
 
+    /** Lo guardado se vuelve a validar: si una versión anterior dejó un dato imposible, no vuelve a la pantalla. */
     private fun lecturasGuardadas(): List<Salud.Lectura> =
-        preferencias.getString("lecturas", null)?.lines()?.mapNotNull { l ->
+        Salud.combinar(emptyList(), preferencias.getString("lecturas", null)?.lines()?.mapNotNull { l ->
             val p = l.split("|")
             runCatching {
                 Salud.Lectura(Salud.Medicion.valueOf(p[0]), p[1].toInt(), p[2].toInt(), p[3].toInt(), p[4].toInt(), p[5].toInt(), p[6].toIntOrNull())
             }.getOrNull()
-        } ?: emptyList()
+        } ?: emptyList())
 
     private fun resultadosGuardados(): List<ResultadoMedicion> =
         preferencias.getString("resultados", null)?.lines()?.mapNotNull { ResultadoMedicion.deLinea(it) } ?: emptyList()
@@ -466,16 +533,25 @@ class Reloj(contexto: Context) {
     // ------------------------------------------------------------------ recibir
 
     private fun llego(c: BluetoothGattCharacteristic, valor: ByteArray) {
+        // Un aviso que ya estaba en cola cuando se olvidó el reloj (o se cerró el enlace) no debe volver a guardar datos.
+        if (gatt == null || direccionGuardada() == null) return
         if (c.uuid == Protocolo.NIVEL_BATERIA) {
             valor.firstOrNull()?.let { _bateria.value = it.toInt() and 0xFF }
             nota("Batería: ${_bateria.value} %")
             return
         }
         for (r in lector.agregar(valor)) {
-            agregar(LineaConsola(System.currentTimeMillis(), '←', r.describir(), Protocolo.hex(r.bytes)))
-            Registro.evento("RECIBIDO", r.javaClass.simpleName.lowercase(), "que" to r.describir(), "bytes" to Protocolo.hex(r.bytes).take(120))
-            if (r is Recibido.Evento && r.categoria == Protocolo.CAT_CONTROL && _musica.value) boton(r.sub)
-            if (r is Recibido.Evento) salud(r)
+            // H9: lo caro (consola, registro) tiene tope por segundo; los datos de salud no, porque una sincronización
+            // de historial real manda muchas tramas seguidas y ya tienen tope por evento y por tipo.
+            val anotar = limite.permite()
+            if (!anotar && limite.primerDescarteDeLaVentana()) nota("Demasiados avisos del reloj por segundo: no se anotan los que sobran")
+            if (anotar) {
+                agregar(LineaConsola(System.currentTimeMillis(), '←', r.describir(), Protocolo.hex(r.bytes)))
+                Registro.evento("RECIBIDO", r.javaClass.simpleName.lowercase(), "que" to r.describir(), "bytes" to Protocolo.hex(r.bytes).take(120))
+                if (r is Recibido.Evento && r.categoria == Protocolo.CAT_CONTROL && _musica.value) boton(r.sub)
+            }
+            // H2: un evento con la suma mala no se usa como dato de salud (llegó corrupto o es falso).
+            if (r is Recibido.Evento && r.sumaBien) salud(r, anotar)
         }
     }
 
@@ -500,6 +576,10 @@ class Reloj(contexto: Context) {
     companion object {
         const val MAX_LINEAS = 400
         const val MAX_RESULTADOS = 40
+        /** Eventos del reloj que se anotan por segundo en consola y registro; el resto no. */
+        const val MAX_EVENTOS_POR_SEGUNDO = 100
+        /** Espera para agrupar las escrituras a preferencias. */
+        const val RETRASO_GUARDADO_MS = 1_000L
         /** Fallos seguidos estando en espera antes de mostrar el error (cada uno espera 5 s). */
         const val MAX_FALLOS_ESPERA = 20
 

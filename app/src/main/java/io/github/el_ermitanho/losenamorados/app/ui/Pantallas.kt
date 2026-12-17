@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -125,6 +128,7 @@ fun Enamorados(
     val buscando by buscador.buscando.collectAsState()
     val vistaClima by clima.vista.collectAsState()
     val listo = estado is Estado.Listo
+    PantallaSegura(activa = estado !is Estado.SinReloj || lecturas.isNotEmpty() || actividad != null)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         LazyColumn(
@@ -138,9 +142,9 @@ fun Enamorados(
             if (eligiendo || estado is Estado.SinReloj) {
                 item { Eleccion(cercanos, encontrados, buscando, permisos, reloj.direccionGuardada() != null, acciones) }
             } else {
-                item { TarjetaReloj(reloj, estado, bateria, info, acciones) }
+                item { TarjetaReloj(reloj, ajustes, estado, bateria, info, acciones) }
                 item { TarjetaClima(vistaClima, clima, listo, acciones.usarUbicacion) }
-                item { PanelSalud(reloj, ajustes, listo, actividad, midiendo, lecturas) }
+                item { PanelSalud(reloj, ajustes, listo, actividad, midiendo, lecturas.sortedByDescending { it.orden }) }
                 item { UsarElReloj(reloj, listo, musica) }
                 item { CabeceraAvanzadas(ajustes.avanzadas) { ajustes.cambiarAvanzadas(!ajustes.avanzadas) } }
                 if (ajustes.avanzadas) {
@@ -238,8 +242,34 @@ private fun Eleccion(
     }
 }
 
+/** Diálogo de confirmación para lo que borra datos: nada se borra con un solo toque. */
 @Composable
-private fun TarjetaReloj(reloj: Reloj, estado: Estado, bateria: Int?, info: Map<String, String>, acciones: Acciones) {
+private fun ConfirmarBorrado(titulo: String, texto: String, boton: String, confirmar: () -> Unit, cancelar: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = cancelar,
+        title = { Text(titulo) },
+        text = { Text(texto) },
+        confirmButton = { TextButton(onClick = confirmar) { Text(boton, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = cancelar) { Text("Cancelar") } },
+    )
+}
+
+/**
+ * Mientras haya un reloj elegido o datos de salud guardados, la ventana de la actividad lleva FLAG_SECURE (H10): sin
+ * capturas de pantalla ni vista previa en «recientes» con el pulso y la presión, sin importar cuánto se haya desplazado la lista.
+ */
+@Composable
+private fun PantallaSegura(activa: Boolean) {
+    val contexto = LocalContext.current
+    DisposableEffect(contexto, activa) {
+        val ventana = (contexto as? android.app.Activity)?.window
+        if (activa) ventana?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { ventana?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+@Composable
+private fun TarjetaReloj(reloj: Reloj, ajustes: Ajustes, estado: Estado, bateria: Int?, info: Map<String, String>, acciones: Acciones) {
     Tarjeta(reloj.nombreGuardado() ?: "Reloj") {
         Text(estado.texto + (bateria?.let { "  ·  batería $it %" } ?: ""), fontWeight = FontWeight.SemiBold,
             color = if (estado is Estado.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
@@ -253,6 +283,16 @@ private fun TarjetaReloj(reloj: Reloj, estado: Estado, bateria: Int?, info: Map<
             }
             TextButton(onClick = acciones.elegir) { Text("Cambiar de reloj") }
         }
+        var confirmando by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { confirmando = true }) { Text("Olvidar reloj y borrar datos", color = MaterialTheme.colorScheme.error) }
+        if (confirmando) ConfirmarBorrado(
+            titulo = "¿Olvidar el reloj?",
+            texto = "Se desconecta, se borra la dirección del reloj, sus mediciones de salud, los pasos, la consola y tu edad y pulso en reposo. " +
+                "No quita el emparejamiento de Android (eso se hace en Ajustes → Bluetooth). No se puede deshacer.",
+            boton = "Olvidar y borrar",
+            confirmar = { confirmando = false; reloj.olvidarReloj(); ajustes.guardarPerfil(null, null); acciones.elegir() },
+            cancelar = { confirmando = false },
+        )
     }
 }
 
@@ -457,6 +497,21 @@ private fun PanelSalud(
             }
         }
         Text(Explicar.AVISO, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+
+        // Borrar lo guardado
+        if (lecturas.isNotEmpty() || actividad != null) {
+            HorizontalDivider()
+            var confirmando by rememberSaveable { mutableStateOf(false) }
+            OutlinedButton(onClick = { confirmando = true }) { Text("Borrar mediciones guardadas") }
+            Text("Las mediciones y los pasos se guardan en este celular. Aquí los puedes borrar.", style = MaterialTheme.typography.bodySmall)
+            if (confirmando) ConfirmarBorrado(
+                titulo = "¿Borrar las mediciones?",
+                texto = "Se borran el pulso, la presión y los pasos guardados en la app. El reloj no se toca. No se puede deshacer.",
+                boton = "Borrar",
+                confirmar = { confirmando = false; reloj.borrarDatosSalud() },
+                cancelar = { confirmando = false },
+            )
+        }
     }
 }
 

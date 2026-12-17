@@ -1,5 +1,8 @@
 package io.github.el_ermitanho.losenamorados.app.protocolo
 
+import java.time.Duration
+import java.time.LocalDateTime
+
 /**
  * Datos de salud del reloj. Descifrados del registro del 24 nov 2026 (sincronización de HryFine
  * capturada por esta app, porque los avisos del canal se comparten):
@@ -32,8 +35,13 @@ object Salud {
 
     fun actividadDe(categoria: Int, sub: Int, datos: ByteArray): Actividad? {
         if (categoria != CAT_DATOS || sub != SUB_ACTIVIDAD || datos.size < 12) return null
-        return Actividad(entero(datos, 0), entero(datos, 4), entero(datos, 8))
+        val a = Actividad(entero(datos, 0), entero(datos, 4), entero(datos, 8))
+        // Un dia no tiene más de 200 000 pasos ni 300 km: más que eso es un dato corrupto o falso (H2).
+        return if (a.pasos in 0..MAX_PASOS && a.metros in 0..MAX_METROS) a else null
     }
+
+    const val MAX_PASOS = 200_000L
+    const val MAX_METROS = 300_000L
 
     fun pedirActividad(): ByteArray = Protocolo.trama(CAT_DATOS, SUB_PEDIR_ACTIVIDAD)
 
@@ -67,21 +75,89 @@ object Salud {
             Medicion.OXIGENO -> "$valor %"
         }
         val clave: String get() = "${tipo.name}|$anio|$mes|$dia|$segundos"
+        /** Para ordenar de la más vieja a la más nueva (año, mes, día y segundos del día). */
+        val orden: Long get() = anio * 100_000_000_000L + mes * 1_000_000_000L + dia * 100_000L + segundos
     }
 
+    // ------------------------------------------------------------------ validación (auditoría H2)
+
+    /** Rangos fisiológicos amplios pero realistas: lo que quede fuera es basura o un reloj roto, no una medición. */
+    val RANGO_PULSO = 20..250
+    val RANGO_ALTA = 50..260
+    val RANGO_BAJA = 30..180
+    val RANGO_OXIGENO = 50..100
+
+    /** Cuánto se tolera una fecha adelantada (el reloj y el celular no siempre van a la par). */
+    val TOLERANCIA_FUTURO: Duration = Duration.ofMinutes(2)
+    /** Las lecturas más viejas que esto se descartan (el reloj no guarda más de unos días). */
+    val MAXIMO_ANTIGUEDAD: Duration = Duration.ofDays(400)
+    /** Máximo de lecturas guardadas por tipo. */
+    const val MAX_LECTURAS_POR_TIPO = 40
+    /** Máximo de lecturas por tipo con fecha posterior a «ahora» (dentro de la tolerancia); no ocupan el cupo de las demás. */
+    const val MAX_FUTURAS_POR_TIPO = 2
+
+    /** Cuándo ocurrió la lectura, o null si la fecha no existe (31 de febrero, etc.). */
+    fun momentoDe(l: Lectura): LocalDateTime? = try {
+        LocalDateTime.of(l.anio, l.mes, l.dia, 0, 0).plusSeconds(l.segundos.toLong())
+    } catch (e: java.time.DateTimeException) { null }
+
+    /** Si el valor cabe en el rango de su tipo. La presión pide además alta > baja. */
+    fun valorValido(l: Lectura): Boolean = when (l.tipo) {
+        Medicion.PULSO -> l.valor2 == null && l.valor in RANGO_PULSO
+        Medicion.OXIGENO -> l.valor2 == null && l.valor in RANGO_OXIGENO
+        Medicion.PRESION -> l.valor2 != null && l.valor in RANGO_ALTA && l.valor2 in RANGO_BAJA && l.valor > l.valor2
+    }
+
+    /** Valor en rango y fecha existente, ni futura (pasada la tolerancia) ni demasiado vieja. */
+    fun lecturaValida(l: Lectura, ahora: LocalDateTime = LocalDateTime.now()): Boolean {
+        if (l.segundos !in 0 until 86_400 || !valorValido(l)) return false
+        val cuando = momentoDe(l) ?: return false
+        return cuando <= ahora.plus(TOLERANCIA_FUTURO) && cuando >= ahora.minus(MAXIMO_ANTIGUEDAD)
+    }
+
+    /**
+     * Mezcla las lecturas nuevas con las guardadas. El orden es **de llegada** (las nuevas primero); la fecha es
+     * solo un dato, así que una avalancha de lecturas con fechas inventadas no desplaza a las demás por «ser más
+     * nuevas». Descarta las inválidas (también de las guardadas), y si una clave (tipo y marca de tiempo) se
+     * repite gana la que llegó última. Deja a lo más [maximo] por tipo; las que tienen fecha posterior a [ahora]
+     * no ocupan ese cupo y se limitan aparte a [MAX_FUTURAS_POR_TIPO].
+     */
+    fun combinar(
+        guardadas: List<Lectura>, nuevas: List<Lectura>,
+        ahora: LocalDateTime = LocalDateTime.now(), maximo: Int = MAX_LECTURAS_POR_TIPO,
+    ): List<Lectura> {
+        val validas = (nuevas + guardadas).filter { lecturaValida(it, ahora) }.distinctBy { it.clave }
+        val aceptadas = HashSet<Lectura>()
+        for ((_, porTipo) in validas.groupBy { it.tipo }) {
+            val (futuras, normales) = porTipo.partition { momentoDe(it)!! > ahora }
+            aceptadas += normales.take(maximo)
+            aceptadas += futuras.take(MAX_FUTURAS_POR_TIPO)
+        }
+        return validas.filter { it in aceptadas }
+    }
+
+    /** Lo que salió de un evento: las lecturas buenas y cuántas se descartaron por valor o fecha imposibles. */
+    data class Analisis(val validas: List<Lectura>, val descartadas: Int)
+
     /** Lecturas de pulso (05/04) o presión (05/05); lista vacía si el evento es otro o no cuadra. */
-    fun lecturasDe(categoria: Int, sub: Int, datos: ByteArray): List<Lectura> {
+    fun lecturasDe(categoria: Int, sub: Int, datos: ByteArray, ahora: LocalDateTime = LocalDateTime.now()): List<Lectura> =
+        analizar(categoria, sub, datos, ahora).validas
+
+    /** Como [lecturasDe], pero dice también cuántas lecturas del evento se descartaron. */
+    fun analizar(categoria: Int, sub: Int, datos: ByteArray, ahora: LocalDateTime = LocalDateTime.now()): Analisis {
         val tipo = when {
-            categoria != CAT_DATOS -> return emptyList()
+            categoria != CAT_DATOS -> return Analisis(emptyList(), 0)
             sub == SUB_PULSO -> Medicion.PULSO
             sub == SUB_PRESION -> Medicion.PRESION
-            else -> return emptyList()
+            else -> return Analisis(emptyList(), 0)
         }
-        if (datos.size < 4) return emptyList()
-        val (anio, mes, dia) = fecha(datos[0].toInt(), datos[1].toInt()) ?: return emptyList()
+        if (datos.size < 4) return Analisis(emptyList(), 0)
+        val (anio, mes, dia) = fecha(datos[0].toInt(), datos[1].toInt()) ?: return Analisis(emptyList(), 0)
         val cantidad = ((datos[2].toInt() and 0xFF) shl 8) or (datos[3].toInt() and 0xFF)
-        if (cantidad == 0 || datos.size < 4 + cantidad * 8) return emptyList()
-        return (0 until cantidad).mapNotNull { i ->
+        if (cantidad == 0 || datos.size < 4 + cantidad * 8) return Analisis(emptyList(), 0)
+        // Solo lo que cabe en los datos y en un día: un «cantidad» mentiroso no hace trabajo de más.
+        val leidas = minOf(cantidad, MAX_POR_EVENTO)
+        val validas = (0 until leidas).mapNotNull { i ->
             val base = 4 + i * 8
             val seg = entero(datos, base).toInt()
             if (seg !in 0 until 86_400) return@mapNotNull null
@@ -90,8 +166,12 @@ object Salud {
                 Medicion.PRESION -> if (v[2] == 0 || v[3] == 0) null else Lectura(tipo, anio, mes, dia, seg, v[2], v[3])
                 else -> entero(datos, base + 4).toInt().takeIf { it > 0 }?.let { Lectura(tipo, anio, mes, dia, seg, it) }
             }
-        }
+        }.filter { lecturaValida(it, ahora) } // las descartadas no llegan ni a la pantalla ni a Explicar
+        return Analisis(validas, leidas - validas.size)
     }
+
+    /** Un evento no puede traer más lecturas que las que caben en una trama razonable. */
+    private const val MAX_POR_EVENTO = 200
 
     /** Los bytes de un evento en decimal, para compararlos con lo que muestra la pantalla del reloj. */
     fun decimales(datos: ByteArray): String = datos.joinToString(" ") { (it.toInt() and 0xFF).toString() }

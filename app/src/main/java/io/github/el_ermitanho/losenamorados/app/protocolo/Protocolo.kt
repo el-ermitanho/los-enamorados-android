@@ -289,13 +289,36 @@ sealed class Recibido {
 /**
  * Junta los trozos que llegan por TX y devuelve tramas completas. Las notificaciones pueden partir
  * una trama en varias; si llega basura, se descarta hasta el próximo inicio (DF o FD).
+ *
+ * Una cabecera mentirosa (largo grande y trama que nunca se completa) no puede dejar el lector esperando
+ * para siempre ni tragarse las tramas buenas que vienen detrás (auditoría H3):
+ *  - si la trama pendiente no se completa en [tiempoMaxMs], se suelta su primer byte y se resincroniza con
+ *    lo que haya detrás;
+ *  - si la trama se «completa» con la suma mala y dentro lleva una trama válida (la cabecera mentirosa se
+ *    tragó una buena), se descarta lo de antes y se sigue desde la trama válida.
+ * La suma cubre toda la trama, así que no se puede comprobar antes de tenerla completa.
  */
-class Lector(private val maxTrama: Int = 4096) {
+class Lector(
+    private val maxTrama: Int = 4096,
+    private val tiempoMaxMs: Long = 2_000,
+    private val ahora: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
     private var buffer = ByteArray(0)
+    /** Cuándo empezó a esperarse la trama que está al principio del búfer. */
+    private var desde = 0L
 
     fun agregar(trozo: ByteArray): List<Recibido> {
-        buffer += trozo
+        val t = ahora()
         val salida = ArrayList<Recibido>()
+        if (buffer.isNotEmpty() && t - desde > tiempoMaxMs) {
+            // La trama pendiente lleva demasiado sin completarse: era una cabecera falsa. Se suelta un byte
+            // y se reprocesa lo que hay detrás (puede traer tramas buenas).
+            salida += Recibido.Desconocido(buffer.copyOfRange(0, 1))
+            buffer = buffer.copyOfRange(1, buffer.size)
+            desde = t
+        }
+        if (buffer.isEmpty()) desde = t
+        buffer += trozo
         while (buffer.isNotEmpty()) {
             val primero = buffer[0].toInt() and 0xFF
             if (primero != Protocolo.INICIO_ENVIO && primero != Protocolo.INICIO_RESPUESTA) {
@@ -303,6 +326,7 @@ class Lector(private val maxTrama: Int = 4096) {
                 val basura = if (siguiente < 0) buffer else buffer.copyOfRange(0, siguiente)
                 salida += Recibido.Desconocido(basura)
                 buffer = if (siguiente < 0) ByteArray(0) else buffer.copyOfRange(siguiente, buffer.size)
+                desde = t
                 continue
             }
             if (buffer.size < 3) break
@@ -311,14 +335,36 @@ class Lector(private val maxTrama: Int = 4096) {
             if (largo < 2 || total > maxTrama) { // no es una trama de verdad: soltar este byte y seguir buscando
                 salida += Recibido.Desconocido(buffer.copyOfRange(0, 1))
                 buffer = buffer.copyOfRange(1, buffer.size)
+                desde = t
                 continue
             }
             if (buffer.size < total) break
             val trama = buffer.copyOfRange(0, total)
-            buffer = buffer.copyOfRange(total, buffer.size)
-            salida += interpretar(trama)
+            val dentro = if (Protocolo.suma(trama) != (trama[3].toInt() and 0xFF)) tramaValidaDentro(trama) else -1
+            if (dentro > 0) { // la cabecera mentirosa se tragó una trama buena: resincronizar desde ella
+                salida += Recibido.Desconocido(buffer.copyOfRange(0, dentro))
+                buffer = buffer.copyOfRange(dentro, buffer.size)
+            } else {
+                buffer = buffer.copyOfRange(total, buffer.size)
+                salida += interpretar(trama)
+            }
+            desde = t
         }
         return salida
+    }
+
+    /** Posición (> 0) de una trama completa con la suma bien dentro de [t], o -1. */
+    private fun tramaValidaDentro(t: ByteArray): Int {
+        for (i in 1 until t.size - 5) {
+            val b = t[i].toInt() and 0xFF
+            if (b != Protocolo.INICIO_ENVIO && b != Protocolo.INICIO_RESPUESTA) continue
+            val largo = ((t[i + 1].toInt() and 0xFF) shl 8) or (t[i + 2].toInt() and 0xFF)
+            val fin = i + largo + 4
+            if (largo < 2 || fin > t.size) continue
+            val sub = t.copyOfRange(i, fin)
+            if (Protocolo.suma(sub) == (sub[3].toInt() and 0xFF)) return i
+        }
+        return -1
     }
 
     /** Bytes pendientes (trama incompleta). */
