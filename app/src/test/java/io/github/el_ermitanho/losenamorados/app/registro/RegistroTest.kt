@@ -47,4 +47,15 @@ class RegistroTest {
         assertTrue(tapado.contains("intento con ***"))
         assertEquals("12-06 10:00:01.000 D/Red(123): conectado", Registro.ocultarSecretos("12-06 10:00:01.000 D/Red(123): conectado"))
     }
+
+    // Tokens de GitHub y claves sk-: armados por partes (nunca literales con forma de clave real).
+    @Test fun `tapa tokens de GitHub y claves sk`() {
+        val ghp = "gh" + "p_" + "A1b2C3d4".repeat(5)
+        val pat = "github" + "_pat_" + "x".repeat(60)
+        val sk = "s" + "k-ant-" + "y".repeat(30)
+        val texto = "token=$ghp pat=$pat clave=$sk fin"
+        val limpio = Registro.ocultarSecretos(texto)
+        org.junit.Assert.assertFalse(limpio, limpio.contains(ghp) || limpio.contains(pat) || limpio.contains(sk))
+        org.junit.Assert.assertTrue(limpio.endsWith("fin"))
+    }
 }
