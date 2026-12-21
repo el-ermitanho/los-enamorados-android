@@ -30,6 +30,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
+          submodules: true
 
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -41,6 +42,9 @@ jobs:
       - name: versionCode = número de commits
         id: version
         run: echo "code=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Tema de Arcanos UI
+        run: bash tema/arcanos-ui/plantilla-app/revisar-tema.sh
 
       - name: Pruebas y APK de prueba
         run: |
