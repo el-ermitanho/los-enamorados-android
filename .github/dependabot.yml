@@ -10,3 +10,9 @@ updates:
     groups:
       acciones:
         patterns: ["*"]
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Tema"

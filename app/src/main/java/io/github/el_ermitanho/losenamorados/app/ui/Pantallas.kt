@@ -53,13 +53,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.el_ermitanho.losenamorados.app.ble.ActividadVista
 import io.github.el_ermitanho.losenamorados.app.ble.Buscador
 import io.github.el_ermitanho.losenamorados.app.ble.Encontrado
@@ -79,6 +77,10 @@ import io.github.el_ermitanho.losenamorados.app.protocolo.Salud
 import io.github.el_ermitanho.losenamorados.app.salud.Explicar
 import io.github.el_ermitanho.losenamorados.app.salud.Tono
 import io.github.el_ermitanho.losenamorados.app.salud.Zona
+import io.github.el_ermitanho.losenamorados.app.ui.tema.colorTono
+import io.github.el_ermitanho.losenamorados.app.ui.tema.colorZona
+import io.github.el_ermitanho.losenamorados.app.ui.tema.EstilosEnamorados
+import io.github.el_ermitanho.arcanos.ui.Arcanos
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -227,7 +229,7 @@ private fun Eleccion(
                 Text((e.nombre ?: "Sin nombre") + if (e.canalHryFine) "  ★ canal HryFine" else "",
                     fontWeight = if (e.canalHryFine) FontWeight.Bold else FontWeight.Normal)
                 Text(e.direccion + "  ·  " + e.origen + (e.senal?.let { "  ·  señal $it dBm" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    style = Arcanos.estilos.codigo)
             }
         }
         HorizontalDivider()
@@ -273,7 +275,7 @@ private fun TarjetaReloj(reloj: Reloj, ajustes: Ajustes, estado: Estado, bateria
     Tarjeta(reloj.nombreGuardado() ?: "Reloj") {
         Text(estado.texto + (bateria?.let { "  ·  batería $it %" } ?: ""), fontWeight = FontWeight.SemiBold,
             color = if (estado is Estado.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-        Text(reloj.direccionGuardada() ?: "", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+        Text(reloj.direccionGuardada() ?: "", style = Arcanos.estilos.codigo)
         if (info.isNotEmpty()) Text(info.entries.joinToString("  ·  ") { "${it.key}: ${it.value}" }, style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when (estado) {
@@ -307,7 +309,7 @@ private fun TarjetaClima(v: VistaClima, servicio: ServicioClima, listo: Boolean,
         val c = v.clima
         if (c != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(OpenMeteo.emoji(c.codigo), fontSize = 44.sp)
+                Text(OpenMeteo.emoji(c.codigo), style = EstilosEnamorados.emoji)
                 Column {
                     Text("${c.actual.roundToInt()} °C", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary)
@@ -577,7 +579,7 @@ private fun BarraZonas(zonas: List<Zona>, pulso: Int?) {
                 val hasta = zonas.last().hasta
                 val fraccion = ((pulso - desde).toFloat() / (hasta - desde)).coerceIn(0f, 1f)
                 val x = (ancho * fraccion - 6.dp).coerceIn(0.dp, ancho - 12.dp)
-                Text("▼", Modifier.offset(x = x), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                Text("▼", Modifier.offset(x = x), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
             }
             Row(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp))) {
                 zonas.forEach { z -> Box(Modifier.weight(1f).fillMaxHeight().background(colorZona(z.numero))) }
@@ -734,7 +736,7 @@ private fun OrdenEnCodigo(reloj: Reloj, listo: Boolean) {
         val bytes = Protocolo.deHex(datos)
         val trama = if (cat != null && sc != null && bytes != null) Protocolo.trama(cat, sc, bytes) else null
         Text(trama?.let { "Se enviará: ${Protocolo.hex(it)}  (${Protocolo.nombre(cat!!, sc!!)})" } ?: "Revisa los valores hexadecimales.",
-            fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            style = Arcanos.estilos.codigo)
         Button(onClick = { trama?.let { reloj.lanzar("a mano ${Protocolo.nombre(cat!!, sc!!)}", it) } }, enabled = listo && trama != null) { Text("Enviar orden") }
     }
 }
@@ -750,9 +752,9 @@ private fun DatosSinDescifrar(resultados: List<ResultadoMedicion>, borrar: () ->
         }
         resultados.take(12).forEach { r ->
             Column(Modifier.padding(vertical = 2.dp)) {
-                Text("${hora.format(Date(r.momento))} · ${r.tipo} · evento %02X/%02X".format(r.categoria, r.sub), fontSize = 12.sp)
-                Text(r.decimales, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                Text(r.hex, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                Text("${hora.format(Date(r.momento))} · ${r.tipo} · evento %02X/%02X".format(r.categoria, r.sub), style = MaterialTheme.typography.bodySmall)
+                Text(r.decimales, style = Arcanos.estilos.codigo, fontWeight = FontWeight.SemiBold)
+                Text(r.hex, style = Arcanos.estilos.codigo)
             }
         }
     }
@@ -771,13 +773,13 @@ private fun Consola(lineas: List<LineaConsola>, limpiar: () -> Unit, copiar: () 
         if (lineas.isEmpty()) Text("Sin actividad.", style = MaterialTheme.typography.bodySmall)
         lineas.takeLast(120).asReversed().forEach { l ->
             Column(Modifier.padding(vertical = 2.dp)) {
-                Text("${formato.format(Date(l.momento))} ${l.direccion} ${l.texto}", fontSize = 12.sp,
+                Text("${formato.format(Date(l.momento))} ${l.direccion} ${l.texto}", style = MaterialTheme.typography.bodySmall,
                     color = when (l.direccion) {
                         '→' -> MaterialTheme.colorScheme.primary
                         '←' -> MaterialTheme.colorScheme.secondary
                         else -> MaterialTheme.colorScheme.onSurface
                     })
-                if (l.hex.isNotEmpty()) Text(l.hex, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                if (l.hex.isNotEmpty()) Text(l.hex, style = Arcanos.estilos.codigo)
             }
         }
     }

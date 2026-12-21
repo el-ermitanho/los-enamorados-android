@@ -1,0 +1,3 @@
+[submodule "tema/arcanos-ui"]
+	path = tema/arcanos-ui
+	url = https://github.com/el-ermitanho/arcanos-ui

@@ -45,6 +45,15 @@ android {
     }
 }
 
+// Arcanos UI: tema y recursos desde el submódulo
+val arcanosUi = rootProject.file("tema/arcanos-ui/salidas/android")
+androidComponents {
+    onVariants { variante ->
+        variante.sources.kotlin?.addStaticSourceDirectory(arcanosUi.path)
+        variante.sources.res?.addStaticSourceDirectory(arcanosUi.resolve("res").path)
+    }
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
@@ -55,6 +64,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.ui.text.google.fonts)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)

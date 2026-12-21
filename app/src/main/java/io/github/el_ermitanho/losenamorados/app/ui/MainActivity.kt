@@ -28,6 +28,11 @@ import io.github.el_ermitanho.losenamorados.app.registro.Registro
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import io.github.el_ermitanho.arcanos.ui.ArcanosTema
+import io.github.el_ermitanho.arcanos.ui.arcanosFamiliasGoogle
+import io.github.el_ermitanho.losenamorados.app.R
+
+private val familias by lazy { arcanosFamiliasGoogle(R.array.arcanos_fuentes_certs) }
 
 /** La conexión vive mientras viva el proceso (girar la pantalla no la corta). */
 object Piezas {
@@ -70,7 +75,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         permisos = tienePermisos()
         setContent {
-            TemaEnamorados {
+            ArcanosTema(familias = familias) {
                 Enamorados(
                     reloj = reloj,
                     buscador = buscador,
