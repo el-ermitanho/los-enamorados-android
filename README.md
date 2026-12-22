@@ -2,7 +2,7 @@
 
 # VI · Los Enamorados
 
-App Android que **habla directo con el smartwatch**, sin pasar por la app del fabricante. Funciona con los relojes genéricos que se usan con **HryFine** (`com.lianhezhuli.hyfit`): el reloj «Smartwatch» del proyecto Arcanos (firmware V2.2, dirección BLE `41:42:CE:02:D5:6C`).
+App Android que **habla directo con el smartwatch**, sin pasar por la app del fabricante. Funciona con los relojes genéricos que se usan con **HryFine** (`com.lianhezhuli.hyfit`): el reloj «Smartwatch» del proyecto Arcanos (firmware V2.2).
 
 Es la carta VI del mazo: el celular y el reloj, conversando.
 
@@ -26,7 +26,7 @@ La pantalla, de arriba abajo:
 
 1. Instala el APK OTA: [los-enamorados.apk](https://github.com/el-ermitanho/el-ermitanho.github.io/releases/download/los-enamorados-ultima/los-enamorados.apk), o compílalo desde el PC con `C:\Git\compilar-todo.bat`.
 2. Ábrela y da el permiso de **Dispositivos cercanos**.
-3. Elige el reloj (o escribe `41:42:CE:02:D5:6C`). **No lo vincules en los ajustes de Bluetooth del celular**: si Android lo vincula, mezcla la dirección de datos con la de llamadas y después ninguna app logra reconectar (error 147). Si pasa, «Olvidar» el Smartwatch en Ajustes y elegirlo otra vez en la app. La app recuerda tu elección y se conecta sola al abrirla.
+3. Elige el reloj (o escribe su dirección, con la forma `AA:BB:CC:DD:EE:FF`). **No lo vincules en los ajustes de Bluetooth del celular**: si Android lo vincula, mezcla la dirección de datos con la de llamadas y después ninguna app logra reconectar (error 147). Si pasa, «Olvidar» el Smartwatch en Ajustes y elegirlo otra vez en la app. La app recuerda tu elección y se conecta sola al abrirla.
 4. Prueba **Vibrar**. Si el reloj vibra, el canal funciona. El clima se envía solo al conectar.
 
 **HryFine puede quedarse instalado.** Android permite que dos apps hablen con el mismo reloj. Si algo no responde, cierra HryFine (Ajustes → Apps → HryFine → Forzar detención) y vuelve a conectar.
@@ -44,6 +44,8 @@ Ingeniería inversa publicada por [jsphu/polosmart-pbs163-ble](https://github.co
 - Clima `02/1D`: `año (2) | mes | día | 00 | estado | mínima | máxima | actual | ciudad`, estado 0 soleado, 1 nublado, 2 cubierto, 3 lluvia, 4 tormenta, 5 nieve, 6 niebla. Es solo el día de hoy: el protocolo publicado no trae formato de pronóstico de varios días (el `00` tras la fecha no tiene función conocida). La app traduce los códigos WMO de Open-Meteo a esos 7 estados.
 - **Probado con el Smartwatch el 24 nov 2026**: el reloj respondió «bien» a vibrar, hora, clima, interruptores, mensaje, llamada y colgar. Servicios: `180F`, `180A`, `FF00`, `FF10`, `FF12` y el canal `6E400001…9F`; MTU 256.
 - La pantalla muestra unos 42 caracteres en 3 líneas, sin emojis; el byte `00` corta el texto (la app los limpia).
+
+Para descubrir órdenes nuevas (por ejemplo, cómo HryFine cambia la esfera) hay una guía de captura Bluetooth en [docs/captura-bluetooth.md](docs/captura-bluetooth.md) y un lector en `herramientas/leer-captura.py`.
 
 Ese trabajo se hizo con otro reloj de la misma familia (Polosmart PBS163). Este «Smartwatch» trae además llamadas por Bluetooth clásico, así que puede entender comandos de más o de menos: la consola existe para averiguarlo.
 

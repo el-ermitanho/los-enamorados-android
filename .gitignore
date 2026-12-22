@@ -9,3 +9,6 @@ captures/
 *.zip
 *.jks
 *.keystore
+capturas/
+btsnoop*.log
+__pycache__/
