@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.media.AudioManager
 import android.os.Build
@@ -313,7 +314,7 @@ class Reloj(contexto: Context) {
         val d = c.getDescriptor(Protocolo.CCCD) ?: return true // sin CCCD: algunos relojes avisan igual
         val valor = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         val r = operar("avisos ${c.uuid.toString().take(8)}") {
-            if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, valor) == BluetoothGatt.GATT_SUCCESS
+            if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(d, valor) == BluetoothStatusCodes.SUCCESS
             else @Suppress("DEPRECATION") run { d.value = valor; g.writeDescriptor(d) }
         }
         return r?.first == BluetoothGatt.GATT_SUCCESS
@@ -345,7 +346,7 @@ class Reloj(contexto: Context) {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         for (trozo in Protocolo.trozos(trama, mtu - 3)) {
             val r = operar("escribir $que") {
-                if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, trozo, tipo) == BluetoothGatt.GATT_SUCCESS
+                if (Build.VERSION.SDK_INT >= 33) g.writeCharacteristic(c, trozo, tipo) == BluetoothStatusCodes.SUCCESS
                 else @Suppress("DEPRECATION") run { c.writeType = tipo; c.value = trozo; g.writeCharacteristic(c) }
             }
             if (r?.first != BluetoothGatt.GATT_SUCCESS) { nota("Falló el envío de «$que»"); return false }

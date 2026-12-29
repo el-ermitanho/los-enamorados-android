@@ -16,3 +16,12 @@ updates:
       interval: weekly
     commit-message:
       prefix: "Tema"
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "Dependencias"
+    groups:
+      gradle:
+        patterns: ["*"]

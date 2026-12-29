@@ -49,7 +49,7 @@ jobs:
       - name: Pruebas y APK de prueba
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon testDebugUnitTest assembleDebug -PversionCodeCi=${{ steps.version.outputs.code }}
+          ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug -PversionCodeCi=${{ steps.version.outputs.code }}
 
       - name: Verificar APK de prueba (PR)
         if: github.event_name == 'pull_request'
