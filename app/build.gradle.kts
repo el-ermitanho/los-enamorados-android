@@ -8,7 +8,11 @@ val releaseKeystore = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { file(it).
 
 android {
     namespace = "io.github.el_ermitanho.losenamorados.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.el_ermitanho.losenamorados.app"
